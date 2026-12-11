@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Play local VGM, VGZ, MDX, XGM, XGZ and S98 files.
 - Edit a Jellyfin server's address or sign-in, and give it a name.
 - Windows media widgets can toggle shuffle and repeat.
 

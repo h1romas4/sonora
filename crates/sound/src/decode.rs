@@ -83,12 +83,18 @@ pub struct Decoded(Inner);
 enum Inner {
     Whole(rodio::Decoder<'static, Media>),
     Trimmed(Trimmed<rodio::Decoder<'static, Media>>),
+    Chip(crate::chip::Chip),
 }
 
 impl Decoded {
     /// Every sample `decoder` yields.
     pub fn new(decoder: rodio::Decoder<'static, Media>) -> Self {
         Self(Inner::Whole(decoder))
+    }
+
+    /// Samples rendered by a sound-chip sequencer.
+    pub fn chip(decoder: crate::chip::Chip) -> Self {
+        Self(Inner::Chip(decoder))
     }
 
     /// The samples of `decoder` from `skip` on, and only the `take` that follow when it is
@@ -105,6 +111,7 @@ impl Decoded {
         match &self.0 {
             Inner::Whole(decoder) => decoder.channels().get(),
             Inner::Trimmed(trimmed) => trimmed.channels().get(),
+            Inner::Chip(chip) => chip.channels().get(),
         }
     }
 
@@ -112,6 +119,7 @@ impl Decoded {
         match &self.0 {
             Inner::Whole(decoder) => decoder.sample_rate().get(),
             Inner::Trimmed(trimmed) => trimmed.sample_rate().get(),
+            Inner::Chip(chip) => chip.sample_rate().get(),
         }
     }
 
@@ -119,6 +127,7 @@ impl Decoded {
         match &mut self.0 {
             Inner::Whole(decoder) => decoder.try_seek(position),
             Inner::Trimmed(trimmed) => trimmed.try_seek(position),
+            Inner::Chip(chip) => chip.try_seek(position),
         }
     }
 
@@ -128,6 +137,7 @@ impl Decoded {
         match &mut self.0 {
             Inner::Whole(decoder) => fill(decoder, wanted, gain, samples),
             Inner::Trimmed(trimmed) => fill(trimmed, wanted, gain, samples),
+            Inner::Chip(chip) => fill(chip, wanted, gain, samples),
         }
     }
 }

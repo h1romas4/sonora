@@ -1005,11 +1005,13 @@ pub(super) fn is_audio_file(path: &Path) -> bool {
         return false;
     }
 
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            AUDIO_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
-        })
+    sound::chip::supports(path)
+        || path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                AUDIO_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
+            })
 }
 
 /// Hashes the file length and 64 KiB each from the start, middle and end to match moves.
@@ -1188,6 +1190,55 @@ mod tests {
         ] {
             assert_eq!(is_audio_file(Path::new(name)), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn discovers_chip_files_in_previously_cached_folders() {
+        use soundlog::meta::Gd3;
+        use soundlog::vgm::{VgmBuilder, command::WaitSamples};
+
+        let _scanning = alone();
+        let (root, dir, index) = scratch();
+        fs::create_dir_all(&dir).unwrap();
+        let roots = std::slice::from_ref(&dir);
+        assert!(scan(roots, &dir, &index).tracks.is_empty());
+
+        let mut builder = VgmBuilder::new();
+        builder.add_vgm_command(WaitSamples(4410));
+        builder.set_gd3(Gd3 {
+            track_name_en: Some("Track".into()),
+            game_name_en: Some("Game".into()),
+            author_name_en: Some("Composer".into()),
+            ..Default::default()
+        });
+        let bytes: Vec<u8> = builder.finalize().try_into().unwrap();
+        let path = dir.join("song.vgm");
+        fs::write(&path, bytes).unwrap();
+
+        let connection = rusqlite::Connection::open(root.path().join("index.sqlite")).unwrap();
+        connection
+            .execute("DELETE FROM snapshots WHERE key = 'local-chip-formats'", [])
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE local_dirs SET mtime = ? WHERE path = ?",
+                rusqlite::params![
+                    folder_stamp(&fs::metadata(&dir).unwrap()).unwrap(),
+                    dir.to_string_lossy()
+                ],
+            )
+            .unwrap();
+
+        let scanned = scan(roots, &dir, &index);
+        assert_eq!(scanned.tracks.len(), 1);
+        let track = &scanned.tracks[0];
+        assert_eq!(track.name, "Track");
+        assert_eq!(track.artists.as_ref(), "Composer");
+        assert_eq!(track.album.as_ref(), "Game");
+        assert_eq!(track.duration, Duration::from_millis(100));
+        assert!(track.playable);
+        assert!(index.load().files.contains_key(&path));
+        assert_eq!(scan(roots, &dir, &index).tracks.len(), 1);
     }
 
     #[test]

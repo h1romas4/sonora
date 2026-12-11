@@ -90,11 +90,13 @@ enum Field {
 }
 
 fn is_playable(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            PLAYABLE_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
-        })
+    sound::chip::supports(path)
+        || path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                PLAYABLE_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
+            })
 }
 
 pub fn track_id(path: &Path) -> TrackId {
@@ -358,6 +360,42 @@ fn probe_symphonia(path: &Path) -> Option<FallbackProbe> {
     probe_symphonia_at(path, skip)
 }
 
+fn probe_chip(path: &Path) -> Option<FallbackProbe> {
+    if !sound::chip::supports(path) {
+        return None;
+    }
+    let info = match sound::chip::inspect(path) {
+        Ok(info) => info,
+        Err(error) => {
+            log::warn!("local: cannot inspect {}: {error:#}", path.display());
+            return None;
+        }
+    };
+    Some(FallbackProbe {
+        duration: info.duration.unwrap_or_default(),
+        title: info.metadata.title,
+        artist: info.metadata.artist,
+        album: info.metadata.album,
+        album_artist: None,
+        track_number: 0,
+        disc_number: 0,
+        release_date: info
+            .metadata
+            .release_date
+            .as_deref()
+            .and_then(music::ReleaseDate::parse),
+        release: Vec::new(),
+        genres: Vec::new(),
+        moods: Vec::new(),
+        bpm: None,
+        people: Vec::new(),
+        languages: Vec::new(),
+        label: None,
+        compilation: false,
+        cover_data: None,
+    })
+}
+
 fn probe_symphonia_at(path: &Path, skip: u64) -> Option<FallbackProbe> {
     let mut file = std::fs::File::open(path).ok()?;
     if skip > 0 {
@@ -544,7 +582,7 @@ pub fn track_from_file(
         .unwrap_or_default();
 
     let fallback = if duration.is_zero() || tag.is_none() {
-        probe_symphonia(path)
+        probe_chip(path).or_else(|| probe_symphonia(path))
     } else {
         None
     };
