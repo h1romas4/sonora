@@ -385,8 +385,8 @@ impl LocalClient {
         (found, skipped)
     }
 
-    /// One album's tracks in playing order. The scan keeps every track in the order the
-    /// folders were walked, which is not the order an album is meant to be heard in.
+    /// One album's tracks in playing order. Sound-chip files follow their filenames; other files
+    /// retain their disc and track order, including in an album with mixed formats.
     fn album_songs(&self, album_id: &str) -> Vec<Track> {
         let mut tracks: Vec<Track> = self.tracks_of(album_id).cloned().collect();
         tracks.sort_by(|a, b| {
@@ -394,8 +394,32 @@ impl LocalClient {
                 .cmp(&(b.disc_number, b.track_number))
                 .then_with(|| a.name.cmp(&b.name))
         });
+        let mut chips: Vec<_> = tracks
+            .iter()
+            .filter(|track| chip_path(track).is_some())
+            .cloned()
+            .collect();
+        chips.sort_by(|a, b| {
+            let a = chip_path(a);
+            let b = chip_path(b);
+            a.and_then(Path::file_name)
+                .cmp(&b.and_then(Path::file_name))
+                .then_with(|| a.cmp(&b))
+        });
+        for (slot, track) in tracks
+            .iter_mut()
+            .filter(|track| chip_path(track).is_some())
+            .zip(chips)
+        {
+            *slot = track;
+        }
         tracks
     }
+}
+
+fn chip_path(track: &Track) -> Option<&Path> {
+    let path = track.id.as_ref()?.local()?;
+    sound::chip::supports(path).then_some(path)
 }
 
 /// A stored playlist as the app shows it. Its cover is the picture the listener gave it, or
@@ -1326,6 +1350,62 @@ mod tests {
             CoverOrigin::Own {
                 fallback: Some("file:///art/b.jpg".to_owned())
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn sound_chip_album_tracks_follow_filenames_without_reordering_other_formats() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Database::at(root.path().join("state.sqlite"));
+        let index = Index::new(storage::Cache::at(root.path().join("cache.sqlite")));
+        let album = ItemId::local("album");
+        let tracks: Vec<_> = [
+            ("2.VGZ", 1),
+            ("z.mp3", 2),
+            ("1.vgm", 3),
+            ("a.flac", 4),
+            ("10.MDX", 5),
+        ]
+        .into_iter()
+        .map(|(file, number)| Track {
+            id: Some(TrackId::Local(PathBuf::from(file))),
+            album_id: Some(album.clone()),
+            track_number: number,
+            ..test_track("local:unused", file, "Artist", "Album")
+        })
+        .collect();
+        let detail = wire::album_from_tracks(
+            album.as_str(),
+            "Album",
+            &[],
+            &tracks,
+            None,
+            music::ReleaseType::Album,
+            String::new(),
+        );
+        let client = LocalClient::new(
+            Scanned {
+                tracks,
+                albums: vec![detail],
+                ..Scanned::default()
+            },
+            db,
+            index,
+        );
+        let names = |tracks: Vec<Track>| {
+            tracks
+                .into_iter()
+                .map(|track| track.name)
+                .collect::<Vec<_>>()
+        };
+        let expected = ["1.vgm", "z.mp3", "10.MDX", "a.flac", "2.VGZ"];
+        assert_eq!(
+            names(client.album_tracks(album.as_str()).await.unwrap()),
+            expected
+        );
+        assert_eq!(
+            names(client.album(album.as_str()).await.unwrap().tracks),
+            expected
         );
     }
 
