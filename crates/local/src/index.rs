@@ -248,7 +248,26 @@ impl Index {
     }
 
     fn read(&self) -> Result<Remembered> {
-        let connection = self.cache.open()?;
+        let mut connection = self.cache.open()?;
+        let formats_indexed: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM snapshots WHERE key = 'local-chip-formats')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !formats_indexed {
+            let transaction = connection.transaction()?;
+            transaction
+                .execute_batch(
+                    "UPDATE local_dirs SET mtime = -9223372036854775808
+                 WHERE NOT EXISTS (SELECT 1 FROM snapshots WHERE key = 'local-chip-formats');
+                 INSERT OR IGNORE INTO snapshots (key, value, saved_at)
+                 VALUES ('local-chip-formats', '1', 0);",
+                )
+                .context("cannot update the local format index")?;
+            transaction
+                .commit()
+                .context("cannot update the local format index")?;
+        }
         let mut remembered = Remembered::default();
 
         // Each row is parsed once, in `parse`, which also turns away the old rows that lack the

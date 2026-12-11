@@ -67,6 +67,14 @@ clap = { version = "4", default-features = false, features = [
 clap_complete = "4.6"
 flate2 = "1"
 cpal = "0.18"
+chipstream = { version = "0.7", features = [
+    "mdx", "xgm", "s98", "ay8910", "c140", "c352", "es5503", "es550x",
+    "ga20", "gb_dmg", "huc6280", "k051649", "k053260", "k054539", "mikey",
+    "multipcm", "nes_apu", "nes_fds", "okim6258", "okim6295", "pokey",
+    "pwm", "qsound", "rf5c", "saa1099", "scsp", "segapcm", "sn76496",
+    "upd7759", "vsu", "wonderswan", "x1010", "ymf271", "ymz280b",
+] }
+soundlog = { version = "0.22", features = ["mdx", "xgm", "s98"] }
 dirs = "7"
 discord-rich-presence = "1.1"
 deunicode = "1.6"
@@ -341,6 +349,9 @@ opt-level = 2
 opt-level = 3
 
 [profile.dev.package.engine]
+opt-level = 3
+
+[profile.dev.package.chipstream]
 opt-level = 3
 
 [profile.dev.package.rodio]

@@ -38,7 +38,7 @@ pub struct Loaded {
 }
 
 /// A decoder over a local file.
-type Decoder = rodio::Decoder<'static, Media>;
+type Decoder = Decoded;
 
 /// Starts the engine that plays files and radio stations, which needs no sign-in.
 pub fn factory() -> Arc<dyn PlaybackFactory> {
@@ -74,10 +74,10 @@ impl Fetch for Local {
             TrackId::Provider(_) => bail!("the local engine plays only files and stations"),
         };
         tokio::task::spawn_blocking(move || {
-            let decoder = decode(&path)?;
+            let (decoder, length) = decode(&path)?;
             let tagged = tags::tagged(&path);
             Ok(Loaded {
-                length: decoder.total_duration(),
+                length,
                 loudness: tagged.as_ref().and_then(tags::loudness),
                 encoding: tagged.as_ref().and_then(tags::encoding),
                 tuned: None,
@@ -119,7 +119,8 @@ impl Fetch for Local {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        let mut decoder = match loaded.map_or_else(|| decode(path), Ok) {
+        let mut decoder = match loaded.map_or_else(|| decode(path).map(|(decoder, _)| decoder), Ok)
+        {
             Ok(decoder) => decoder,
             Err(error) => {
                 log::warn!("playback: cannot decode the local track {id}: {error:#}");
@@ -131,7 +132,7 @@ impl Fetch for Local {
         {
             log::warn!("playback: cannot start {id} at {}s: {error}", at.as_secs());
         }
-        Some(Decoded::new(decoder))
+        Some(decoder)
     }
 }
 
@@ -161,7 +162,12 @@ impl Seek for Audio {
 
 /// Opens a local file and builds its decoder, reading the tag in front of the audio and the
 /// first frame through the same open file.
-fn decode(path: &Path) -> Result<Decoder> {
+fn decode(path: &Path) -> Result<(Decoder, Option<Duration>)> {
+    if sound::chip::supports(path) {
+        let decoder = sound::chip::Chip::open(path)?;
+        let duration = decoder.total_duration();
+        return Ok((Decoded::chip(decoder), duration));
+    }
     let mut file =
         std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let length = file.metadata().ok().map(|meta| meta.len());
@@ -180,5 +186,7 @@ fn decode(path: &Path) -> Result<Decoder> {
     if let Some(length) = length {
         builder = builder.with_byte_len(length.saturating_sub(skip));
     }
-    builder.build().context("cannot decode audio")
+    let decoder = builder.build().context("cannot decode audio")?;
+    let duration = decoder.total_duration();
+    Ok((Decoded::new(decoder), duration))
 }

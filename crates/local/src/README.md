@@ -28,6 +28,12 @@
 
 ## Playback
 
+VGM/VGZ, MDX, XGM/XGZ and S98 files play through chipstream. Songs play twice and fade for two
+seconds at their final loop boundary; songs without a loop end normally. An MDX's named PDX is
+looked up beside it, without regard to case. XGM files play their first track. chipstream's
+unimplemented chips and S98 device restrictions still apply. YM2608 rhythm instruments need a
+user-supplied `ym2608_adpcm_rom.bin` beside the song; Sonora does not include that ROM.
+
 `wire::id3v2_end` skips a leading ID3v2 tag before handing the file to `rodio` — audio doesn't need
 it, and it gives the Xing check the offset of the first MPEG frame. Used directly in
 `playback::load`, and retried inside `probe_symphonia` so duration can still be recovered from the

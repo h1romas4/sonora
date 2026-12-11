@@ -98,6 +98,20 @@ def collect(report):
     return groups
 
 
+def chipstream_notices():
+    done = subprocess.run(
+        ["cargo", "metadata", "--locked", "--format-version", "1"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    packages = json.loads(done.stdout)["packages"]
+    package = next(package for package in packages if package["name"] == "chipstream")
+    path = Path(package["manifest_path"]).parent / "THIRD_PARTY_NOTICES.md"
+    return path.read_text(encoding="utf-8")
+
+
 def render(report, groups):
     out = [PREAMBLE, "## Summary\n"]
     for row in report["overview"]:
@@ -120,6 +134,7 @@ def render(report, groups):
         out.append(body)
         out.append("```\n")
 
+    out.extend(["## chipstream embedded implementations\n", chipstream_notices()])
     return "\n".join(out)
 
 
