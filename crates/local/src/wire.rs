@@ -876,25 +876,39 @@ fn folder_cover(dir: &Path) -> Option<String> {
         .ok()?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| path.file_name().is_some_and(is_art))
+        .filter(|path| path.is_file() && path.file_name().is_some_and(is_art))
         .collect();
     cover_among(&images)
 }
 
-/// Whether a file of this name could be a folder's album art, artist portrait or artist banner,
-/// ignoring case.
+/// Whether a file of this name could be a folder image, ignoring case and hidden files.
 pub(super) fn is_art(name: &OsStr) -> bool {
-    let name = name.to_string_lossy();
-    COVER_NAMES
-        .iter()
-        .chain(ARTIST_NAMES)
-        .chain(BANNER_NAMES)
-        .any(|known| name.eq_ignore_ascii_case(known))
+    let path = Path::new(name);
+    !name.to_string_lossy().starts_with('.')
+        && path.extension().is_some_and(|ext| {
+            ["jpg", "jpeg", "png", "webp"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
 }
 
-/// The album art among a folder's `images`, by the first of [`COVER_NAMES`] one of them matches.
+/// Picks a named cover first, or a single image that is not an artist portrait or banner.
 pub(super) fn cover_among(images: &[PathBuf]) -> Option<String> {
-    among(images, COVER_NAMES)
+    among(images, COVER_NAMES).or_else(|| {
+        let mut candidates = images.iter().filter(|image| {
+            image.file_name().is_some_and(|name| {
+                !ARTIST_NAMES
+                    .iter()
+                    .chain(BANNER_NAMES)
+                    .any(|known| name.eq_ignore_ascii_case(known))
+            })
+        });
+        let image = candidates.next()?;
+        candidates
+            .next()
+            .is_none()
+            .then(|| format!("file://{}", image.display()))
+    })
 }
 
 /// The artist portrait among a folder's `images`, by the first of [`ARTIST_NAMES`] one matches.
@@ -1154,6 +1168,27 @@ mod tests {
     use super::*;
 
     use lofty::tag::{ItemValue, TagItem, TagType};
+
+    #[test]
+    fn folder_covers_prefer_known_names_and_reject_ambiguous_images() {
+        let image = PathBuf::from("DoDonPachi.PNG");
+        let other = PathBuf::from("back.jpg");
+        let portrait = PathBuf::from("artist.jpg");
+        let cover = PathBuf::from("Cover.jpg");
+
+        assert!(is_art(image.file_name().unwrap()));
+        assert!(!is_art(OsStr::new("._DoDonPachi.png")));
+        assert_eq!(
+            cover_among(&[image.clone(), portrait.clone()]),
+            Some("file://DoDonPachi.PNG".to_owned())
+        );
+        assert_eq!(cover_among(&[portrait]), None);
+        assert_eq!(cover_among(&[image.clone(), other.clone()]), None);
+        assert_eq!(
+            cover_among(&[image, other, cover]),
+            Some("file://Cover.jpg".to_owned())
+        );
+    }
 
     #[test]
     fn an_old_index_row_restores_its_album_artist_and_genres() {

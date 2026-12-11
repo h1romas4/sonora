@@ -64,8 +64,7 @@ pub(super) struct Folder {
     pub mtime: i64,
     /// Whether the index was trusted for its contents, which also settles its art.
     pub known: bool,
-    /// The files in it named like album art, a portrait or a banner. Only a folder listed from
-    /// disk has them.
+    /// The image files in it. Only a folder listed from disk has them.
     pub images: Vec<PathBuf>,
 }
 
@@ -1239,6 +1238,51 @@ mod tests {
         assert!(track.playable);
         assert!(index.load().files.contains_key(&path));
         assert_eq!(scan(roots, &dir, &index).tracks.len(), 1);
+    }
+
+    #[test]
+    fn discovers_named_chip_art_in_previously_cached_folders() {
+        use soundlog::meta::Gd3;
+        use soundlog::vgm::{VgmBuilder, command::WaitSamples};
+
+        let _scanning = alone();
+        let (root, dir, index) = scratch();
+        fs::create_dir_all(&dir).unwrap();
+        let mut builder = VgmBuilder::new();
+        builder.add_vgm_command(WaitSamples(4410));
+        builder.set_gd3(Gd3 {
+            game_name_en: Some("DoDonPachi".into()),
+            ..Default::default()
+        });
+        let path = dir.join("song.vgm");
+        let bytes: Vec<u8> = builder.finalize().try_into().unwrap();
+        fs::write(&path, bytes).unwrap();
+        let roots = std::slice::from_ref(&dir);
+        assert!(scan(roots, &dir, &index).albums[0].cover.is_none());
+
+        let image = dir.join("DoDonPachi.png");
+        fs::write(&image, []).unwrap();
+        let connection = rusqlite::Connection::open(root.path().join("index.sqlite")).unwrap();
+        connection
+            .execute("DELETE FROM snapshots WHERE key = 'local-named-covers'", [])
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE local_dirs SET mtime = ? WHERE path = ?",
+                rusqlite::params![
+                    folder_stamp(&fs::metadata(&dir).unwrap()).unwrap(),
+                    dir.to_string_lossy()
+                ],
+            )
+            .unwrap();
+
+        let expected = format!("file://{}", image.display());
+        assert_eq!(wire::art_beside(&path).as_deref(), Some(expected.as_str()));
+        for _ in 0..2 {
+            let scanned = scan(roots, &dir, &index);
+            assert_eq!(scanned.tracks[0].cover.as_deref(), Some(expected.as_str()));
+            assert_eq!(scanned.albums[0].cover.as_deref(), Some(expected.as_str()));
+        }
     }
 
     #[test]
