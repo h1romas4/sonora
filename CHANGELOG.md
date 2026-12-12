@@ -7,18 +7,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Added
+### Fork changes
+
+#### Added
 
 - Play local VGM, VGZ, MDX, XGM, XGZ and S98 files.
+
+#### Changed
+
+- Sound-chip albums play tracks in filename order.
+
+#### Fixed
+
+- Playback continues after short gapless tracks.
+- Local albums pick up folder images with any filename.
+
+### Upstream changes
+
+#### Added
+
 - Edit a Jellyfin server's address or sign-in, and give it a name.
 - Windows media widgets can toggle shuffle and repeat.
 
-### Changed
+#### Changed
 
 - Plain lyrics you scroll yourself stay put until you press follow.
 - The mini player's heart sits beside its close button.
 
-### Fixed
+#### Fixed
 
 - Plain lyrics scroll smoothly instead of a pixel at a time.
 - Stay awake while playing keeps Linux Mint and MATE from suspending.
@@ -62,8 +78,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- Playback continues after short gapless tracks.
-- Local albums pick up folder images with any filename.
 - Better lyrics arriving mid-song fade in only the lines they change.
 - Emoji show up on Fedora 43 and newer instead of blank space.
 - Picking a Spotify Connect speaker after a long pause no longer spins forever.
@@ -119,7 +133,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Sound-chip albums play tracks in filename order.
 - Scrolling, lyrics and the fullscreen player use much less CPU.
 - The tag editor and other forms are more compact.
 - Settings previews show the song playing, or the last one you played.
