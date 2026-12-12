@@ -1286,6 +1286,42 @@ mod tests {
     }
 
     #[test]
+    fn discovers_multiple_images_in_previously_cached_folders() {
+        let _scanning = alone();
+        let (root, dir, index) = scratch();
+        let track = dir.join("song.flac");
+        fs::create_dir_all(&dir).unwrap();
+        flac(&track, &["ALBUM=Album", "TITLE=Track"]);
+        let first = dir.join("a.png");
+        fs::write(&first, []).unwrap();
+        fs::write(dir.join("b.png"), []).unwrap();
+        let roots = std::slice::from_ref(&dir);
+        scan(roots, &dir, &index);
+
+        let connection = rusqlite::Connection::open(root.path().join("index.sqlite")).unwrap();
+        connection
+            .execute(
+                "DELETE FROM snapshots WHERE key = 'local-multiple-covers'",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE local_dirs SET cover = NULL WHERE path = ?",
+                rusqlite::params![dir.to_string_lossy()],
+            )
+            .unwrap();
+
+        let expected = format!("file://{}", first.display());
+        assert_eq!(wire::art_beside(&track).as_deref(), Some(expected.as_str()));
+        for _ in 0..2 {
+            let scanned = scan(roots, &dir, &index);
+            assert_eq!(scanned.tracks[0].cover.as_deref(), Some(expected.as_str()));
+            assert_eq!(scanned.albums[0].cover.as_deref(), Some(expected.as_str()));
+        }
+    }
+
+    #[test]
     fn scans_ignore_new_and_previously_indexed_appledouble_files() {
         let _scanning = alone();
         let (root, dir, index) = scratch();

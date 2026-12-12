@@ -287,6 +287,26 @@ impl Index {
                 .commit()
                 .context("cannot update the local cover index")?;
         }
+        let multiple_covers_indexed: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM snapshots WHERE key = 'local-multiple-covers')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !multiple_covers_indexed {
+            let transaction = connection.transaction()?;
+            transaction
+                .execute_batch(
+                    "UPDATE local_dirs SET mtime = -9223372036854775808
+                 WHERE cover IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM snapshots WHERE key = 'local-multiple-covers');
+                 INSERT OR IGNORE INTO snapshots (key, value, saved_at)
+                 VALUES ('local-multiple-covers', '1', 0);",
+                )
+                .context("cannot update the local cover index")?;
+            transaction
+                .commit()
+                .context("cannot update the local cover index")?;
+        }
         let mut remembered = Remembered::default();
 
         // Each row is parsed once, in `parse`, which also turns away the old rows that lack the
