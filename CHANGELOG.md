@@ -21,6 +21,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Playback continues after short gapless tracks.
 - Local albums pick up folder images with any filename.
 - Better lyrics arriving mid-song fade in only the lines they change.
 - Emoji show up on Fedora 43 and newer instead of blank space.

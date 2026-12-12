@@ -1149,6 +1149,9 @@ struct Playing<F: Fetch> {
     /// The track's normalisation gain, applied to every sample as it is decoded. Each track
     /// carries its own, so a gapless join changes it on the first sample of the next one.
     gain: f32,
+
+    /// The decoder has ended while the preceding join is still waiting to be heard.
+    drained: bool,
 }
 
 impl<F: Fetch> Playing<F> {
@@ -1175,6 +1178,7 @@ impl<F: Fetch> Playing<F> {
             base,
             offset,
             gain,
+            drained: false,
         };
         playing.announce(fetch, normalise, events);
         Some(playing)
@@ -1322,7 +1326,10 @@ fn audio_loop<F: Fetch>(
         // anything but decoding means waiting for work rather than spinning: no
         // track, a paused one, or a full queue. A restored track sits paused
         // with an empty queue, which the old condition mistook for decoding.
-        let idle = current.is_none() || !playing || paced.full();
+        let idle = current.is_none()
+            || !playing
+            || paced.full()
+            || (joining.is_some() && current.as_ref().is_some_and(|held| held.drained));
         let job = match (stashed.take(), idle) {
             (Some(job), _) => Some(job),
             (None, false) => match jobs.try_recv() {
@@ -1563,6 +1570,7 @@ fn audio_loop<F: Fetch>(
                             }
                             held.base = position;
                             held.offset = 0;
+                            held.drained = false;
                         }
                     }
                     joining = None;
@@ -1587,8 +1595,18 @@ fn audio_loop<F: Fetch>(
             continue;
         }
 
-        let buffer = paced.buffer(held.samples(CHUNK));
-        let Some(samples) = held.take(CHUNK, buffer) else {
+        let samples = match held.drained {
+            true => None,
+            false => {
+                let buffer = paced.buffer(held.samples(CHUNK));
+                held.take(CHUNK, buffer)
+            }
+        };
+        let Some(samples) = samples else {
+            if joining.is_some() {
+                held.drained = true;
+                continue;
+            }
             // the decoder is done, but its last samples are still queued
             let Some(Playing {
                 id: ended, loaded, ..
@@ -1819,7 +1837,12 @@ mod tests {
 
         fn open(&self, id: &TrackId, clip: &Clip, _at: Duration) -> Option<Decoded> {
             self.opened.lock().unwrap().push((id.clone(), clip.load));
-            let media = sound::decode::Media::new(std::io::Cursor::new(silence(CLIP)));
+            let duration = match id.provider() {
+                Some("short-first") => Duration::from_millis(1600),
+                Some("short") => Duration::from_millis(1333),
+                _ => CLIP,
+            };
+            let media = sound::decode::Media::new(std::io::Cursor::new(silence(duration)));
             let decoder = rodio::Decoder::builder().with_data(media).build().ok()?;
             Some(Decoded::new(decoder))
         }
@@ -1964,6 +1987,40 @@ mod tests {
         })
         .await;
         assert_eq!(fetch.opened_of(&two), vec![2], "the broken fetch played");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs an audio output"]
+    async fn a_short_gapless_track_still_reports_both_ends() {
+        let fetch = Clips::default();
+        let (player, mut events) = start(fetch.clone(), config());
+        let (one, short, three) = (
+            TrackId::from("short-first"),
+            TrackId::from("short"),
+            TrackId::from("three"),
+        );
+        player.load_paused_at(&one, Duration::ZERO).unwrap();
+        player.preload(&short, true).unwrap();
+        fetch.fetched(&short, 1).await;
+        player.play();
+        until(
+            &mut events,
+            |event| matches!(event, PlaybackEvent::Ended { id } if id.as_ref() == Some(&one)),
+        )
+        .await;
+        player.load(&short, Duration::ZERO, true).unwrap();
+        player.preload(&three, true).unwrap();
+        until(
+            &mut events,
+            |event| matches!(event, PlaybackEvent::Ended { id } if id.as_ref() == Some(&short)),
+        )
+        .await;
+        player.load(&three, Duration::ZERO, true).unwrap();
+        until(
+            &mut events,
+            |event| matches!(event, PlaybackEvent::Playing { id, .. } if id.as_ref() == Some(&three)),
+        )
+        .await;
     }
 
     /// Keeps a resource alive until a pending provider load is cancelled.
