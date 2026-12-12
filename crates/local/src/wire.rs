@@ -892,22 +892,21 @@ pub(super) fn is_art(name: &OsStr) -> bool {
         })
 }
 
-/// Picks a named cover first, or a single image that is not an artist portrait or banner.
+/// Picks a named cover first, or the first image by filename excluding portraits and banners.
 pub(super) fn cover_among(images: &[PathBuf]) -> Option<String> {
     among(images, COVER_NAMES).or_else(|| {
-        let mut candidates = images.iter().filter(|image| {
-            image.file_name().is_some_and(|name| {
-                !ARTIST_NAMES
-                    .iter()
-                    .chain(BANNER_NAMES)
-                    .any(|known| name.eq_ignore_ascii_case(known))
+        images
+            .iter()
+            .filter(|image| {
+                image.file_name().is_some_and(|name| {
+                    !ARTIST_NAMES
+                        .iter()
+                        .chain(BANNER_NAMES)
+                        .any(|known| name.eq_ignore_ascii_case(known))
+                })
             })
-        });
-        let image = candidates.next()?;
-        candidates
-            .next()
-            .is_none()
-            .then(|| format!("file://{}", image.display()))
+            .min()
+            .map(|image| format!("file://{}", image.display()))
     })
 }
 
@@ -1170,7 +1169,7 @@ mod tests {
     use lofty::tag::{ItemValue, TagItem, TagType};
 
     #[test]
-    fn folder_covers_prefer_known_names_and_reject_ambiguous_images() {
+    fn folder_covers_prefer_known_names_and_choose_multiple_images_in_filename_order() {
         let image = PathBuf::from("DoDonPachi.PNG");
         let other = PathBuf::from("back.jpg");
         let portrait = PathBuf::from("artist.jpg");
@@ -1183,7 +1182,14 @@ mod tests {
             Some("file://DoDonPachi.PNG".to_owned())
         );
         assert_eq!(cover_among(&[portrait]), None);
-        assert_eq!(cover_among(&[image.clone(), other.clone()]), None);
+        assert_eq!(
+            cover_among(&[other.clone(), image.clone()]),
+            Some("file://DoDonPachi.PNG".to_owned())
+        );
+        assert_eq!(
+            cover_among(&[image.clone(), other.clone()]),
+            Some("file://DoDonPachi.PNG".to_owned())
+        );
         assert_eq!(
             cover_among(&[image, other, cover]),
             Some("file://Cover.jpg".to_owned())

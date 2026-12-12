@@ -21,7 +21,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- Local albums pick up a single image with any filename.
+- Local albums pick up folder images with any filename.
 - Better lyrics arriving mid-song fade in only the lines they change.
 - Emoji show up on Fedora 43 and newer instead of blank space.
 - Picking a Spotify Connect speaker after a long pause no longer spins forever.
