@@ -1105,9 +1105,9 @@ dependencies = [
 
 [[package]]
 name = "chipstream"
-version = "0.7.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d686390d263a531ee9537da86d9e659777bc80431399c7625e8c66fa30b1fd08"
+checksum = "c44e00ec1be85d277a76a31faf0a8c7d49d1d5a0b14261ac0d6b8873c16fe20b"
 dependencies = [
  "soundlog",
  "ymfm-sys",
@@ -2780,7 +2780,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.57.0",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -7557,9 +7557,9 @@ dependencies = [
 
 [[package]]
 name = "soundlog"
-version = "0.22.0"
+version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d88eb424992f3806ebe1028f2f6746749edd044d7b458e03c19cea34cf633328"
+checksum = "eb514089c2fc561dc148adc5a77a37859ad0380948a9c0f38f3ea763a3716569"
 
 [[package]]
 name = "souvlaki"
@@ -8162,7 +8162,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -10164,9 +10164,9 @@ dependencies = [
 
 [[package]]
 name = "ymfm-sys"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e062a8ec152a539d1b85e2954120055e6d1bc69275323ac44fb4ebcf4e31e5"
+checksum = "54ce65c4e6ab1ec02b03480f3ae9db2922faf5164ec8affc59f0d6e850c41ab2"
 dependencies = [
  "cc",
  "cxx",

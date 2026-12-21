@@ -53,6 +53,7 @@ fn playback() -> PlaybackOptions {
     PlaybackOptions {
         loop_count: Some(2),
         fadeout: Some(Duration::from_secs(2)),
+        ..Default::default()
     }
 }
 
