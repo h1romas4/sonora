@@ -2,8 +2,8 @@
 
 use std::io::{self, BufRead as _, BufReader, Read};
 use std::num::NonZero;
-use std::path::Path;
-use std::sync::{Arc, mpsc};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -25,6 +25,8 @@ use soundlog::xgm::XgmDocument;
 const RATE: u32 = 44_100;
 const CHUNK: usize = 1024;
 const MAX_FILE: u64 = 64 * 1024 * 1024;
+const MAX_CACHE_SAMPLES: usize = 64 * 1024 * 1024 / size_of::<f32>();
+const PREFETCH_PAUSE: Duration = Duration::from_millis(2);
 
 /// Whether this path names a supported sound-chip format.
 pub fn supports(path: &Path) -> bool {
@@ -357,12 +359,16 @@ pub struct Chip {
     samples: std::vec::IntoIter<f32>,
     duration: Option<Duration>,
     ended: bool,
+    prefetch: Option<PathBuf>,
+    cache: Arc<Mutex<Vec<f32>>>,
+    cached_position: Option<usize>,
 }
 
 impl Chip {
     /// Opens and validates a sound-chip file away from the output callback.
     pub fn open(path: &Path) -> Result<Self> {
         let path = path.to_path_buf();
+        let prefetch = path.clone();
         let (commands, requests) = mpsc::channel();
         let (responses, replies) = mpsc::sync_channel(1);
         let (ready, opened) = mpsc::sync_channel(1);
@@ -413,7 +419,62 @@ impl Chip {
             samples: Vec::new().into_iter(),
             duration,
             ended: false,
+            prefetch: Some(prefetch),
+            cache: Arc::new(Mutex::new(Vec::new())),
+            cached_position: None,
         })
+    }
+
+    fn start_prefetch(&mut self) {
+        let Some(path) = self.prefetch.take() else {
+            return;
+        };
+        let cache = Arc::downgrade(&self.cache);
+        let result = std::thread::Builder::new()
+            .name("chipstream-prefetch".into())
+            .spawn(move || {
+                let result = (|| -> Result<()> {
+                    let mut player = Input::read(&path)?.player()?;
+                    player.rhythm_rom(&path)?;
+                    while let Some(cache) = cache.upgrade() {
+                        let Some(samples) = player.render()? else {
+                            break;
+                        };
+                        let mut cached = cache.lock().map_err(|e| anyhow!("{e}"))?;
+                        let remaining = MAX_CACHE_SAMPLES - cached.len();
+                        let count = remaining.min(samples.len());
+                        if cached.capacity() < cached.len() + count {
+                            let capacity = (cached.capacity().max(CHUNK * 2) * 2)
+                                .min(MAX_CACHE_SAMPLES)
+                                .max(cached.len() + count);
+                            let additional = capacity - cached.len();
+                            cached.reserve_exact(additional);
+                        }
+                        cached.extend_from_slice(&samples[..count]);
+                        if count < samples.len() || cached.len() == MAX_CACHE_SAMPLES {
+                            break;
+                        }
+                        drop(cached);
+                        drop(cache);
+                        std::thread::sleep(PREFETCH_PAUSE);
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    log::warn!("playback: sound-chip prefetch failed: {error:#}");
+                }
+            });
+        if let Err(error) = result {
+            log::warn!("playback: cannot start sound-chip prefetch: {error}");
+        }
+    }
+
+    fn seek_player(&self, frame: usize) -> Result<()> {
+        self.request(Command::Seek(frame))
+            .and_then(|reply| match reply {
+                Reply::Sought => Ok(()),
+                Reply::Samples(_) => Err(anyhow!("unexpected sound-chip render response")),
+            })
     }
 
     fn request(&self, command: Command) -> Result<Reply> {
@@ -431,11 +492,36 @@ impl Iterator for Chip {
     type Item = f32;
 
     fn next(&mut self) -> Option<Self::Item> {
+        self.start_prefetch();
         if let Some(sample) = self.samples.next() {
             return Some(sample);
         }
         if self.ended {
             return None;
+        }
+        if let Some(position) = self.cached_position {
+            let samples = match self.cache.lock() {
+                Ok(cache) if position < cache.len() => {
+                    let end = cache.len().min(position.saturating_add(CHUNK * 2));
+                    Some(cache[position..end].to_vec())
+                }
+                Ok(_) => None,
+                Err(error) => {
+                    log::error!("playback: sound-chip cache unavailable: {error}");
+                    None
+                }
+            };
+            if let Some(samples) = samples {
+                self.cached_position = Some(position + samples.len());
+                self.samples = samples.into_iter();
+                return self.samples.next();
+            }
+            if let Err(error) = self.seek_player(position / 2) {
+                log::error!("playback: sound-chip seek failed: {error:#}");
+                self.ended = true;
+                return None;
+            }
+            self.cached_position = None;
         }
         match self.request(Command::Render) {
             Ok(Reply::Samples(Some(samples))) => {
@@ -476,14 +562,26 @@ impl Source for Chip {
 
     fn try_seek(&mut self, position: Duration) -> Result<(), SeekError> {
         let frames = position.as_secs_f64() * f64::from(RATE);
-        let result = if frames > usize::MAX as f64 {
+        let result = if frames > (usize::MAX / 2) as f64 {
             Err(anyhow!("sound-chip seek position is too large"))
         } else {
-            self.request(Command::Seek(frames as usize))
-                .and_then(|reply| match reply {
-                    Reply::Sought => Ok(()),
-                    Reply::Samples(_) => Err(anyhow!("unexpected sound-chip render response")),
+            let frame = frames as usize;
+            let position = frame * 2;
+            let cached = match self.cache.lock() {
+                Ok(cache) => position < cache.len(),
+                Err(error) => {
+                    log::error!("playback: sound-chip cache unavailable: {error}");
+                    false
+                }
+            };
+            if cached {
+                self.cached_position = Some(position);
+                Ok(())
+            } else {
+                self.seek_player(frame).map(|()| {
+                    self.cached_position = None;
                 })
+            }
         };
         result.map_err(|error| SeekError::Other(Arc::new(io::Error::other(error.to_string()))))?;
         self.samples = Vec::new().into_iter();
@@ -510,8 +608,17 @@ mod tests {
 
     use super::*;
 
+    fn wait_for_cache(decoder: &Chip, count: usize) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while decoder.cache.lock().unwrap().len() < count {
+            assert!(std::time::Instant::now() < deadline, "prefetch timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn samples(path: &Path) -> Vec<f32> {
-        let decoder = Chip::open(path).unwrap();
+        let mut decoder = Chip::open(path).unwrap();
+        decoder.prefetch = None;
         let duration = decoder.total_duration().unwrap();
         let samples: Vec<_> = decoder.collect();
         assert_eq!(
@@ -521,6 +628,15 @@ mod tests {
         if samples.len() > 4096 {
             let mut decoder = Chip::open(path).unwrap();
             decoder.try_seek(Duration::from_millis(10)).unwrap();
+            assert_eq!(
+                decoder.take(2048).collect::<Vec<_>>(),
+                samples[882..882 + 2048]
+            );
+            let mut decoder = Chip::open(path).unwrap();
+            assert_eq!(decoder.next(), Some(samples[0]));
+            wait_for_cache(&decoder, 882 + 2048);
+            decoder.try_seek(Duration::from_millis(10)).unwrap();
+            assert_eq!(decoder.cached_position, Some(882));
             assert_eq!(
                 decoder.take(2048).collect::<Vec<_>>(),
                 samples[882..882 + 2048]
@@ -551,6 +667,94 @@ mod tests {
         assert_eq!(samples(&vgz), original);
         let mut decoder = Chip::open(&vgz).unwrap();
         decoder.try_seek(Duration::from_millis(100)).unwrap();
+        assert_eq!(
+            decoder.take(4096).collect::<Vec<_>>(),
+            original[8820..8820 + 4096]
+        );
+    }
+
+    #[test]
+    fn prefetch_serves_seeks_and_stops_when_decoder_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut xgm = XgmBuilder::new(XgmTiming::Ntsc);
+        xgm.add_track(XgmTrack {
+            commands: vec![
+                XgmCommand::Psg(vec![0x84, 0x10, 0x90]),
+                XgmCommand::Frame,
+                XgmCommand::Loop(1),
+            ],
+            gd3: None,
+        });
+        let path = dir.path().join("song.xgm");
+        std::fs::write(&path, xgm.finalize().unwrap().to_bytes().unwrap()).unwrap();
+
+        let mut reference = Chip::open(&path).unwrap();
+        reference.prefetch = None;
+        let original: Vec<_> = reference.take(40_000).collect();
+        assert!(original.iter().any(|sample| *sample != 0.0));
+
+        let mut decoder = Chip::open(&path).unwrap();
+        assert_eq!(decoder.next(), Some(original[0]));
+        wait_for_cache(&decoder, 30_000);
+        decoder.try_seek(Duration::from_millis(100)).unwrap();
+        assert_eq!(decoder.cached_position, Some(8820));
+        assert_eq!(
+            decoder.by_ref().take(4096).collect::<Vec<_>>(),
+            original[8820..8820 + 4096]
+        );
+        while decoder.next().is_some() {}
+        decoder.try_seek(Duration::from_millis(100)).unwrap();
+        assert_eq!(decoder.cached_position, Some(8820));
+        assert_eq!(
+            decoder.by_ref().take(4096).collect::<Vec<_>>(),
+            original[8820..8820 + 4096]
+        );
+        let cache = Arc::downgrade(&decoder.cache);
+        drop(decoder);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while cache.upgrade().is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "prefetch did not stop"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn cached_audio_transitions_to_uncached_playback() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut xgm = XgmBuilder::new(XgmTiming::Ntsc);
+        xgm.add_track(XgmTrack {
+            commands: vec![
+                XgmCommand::Psg(vec![0x84, 0x10, 0x90]),
+                XgmCommand::Frame,
+                XgmCommand::Loop(1),
+            ],
+            gd3: None,
+        });
+        let path = dir.path().join("song.xgm");
+        std::fs::write(&path, xgm.finalize().unwrap().to_bytes().unwrap()).unwrap();
+        let mut reference = Chip::open(&path).unwrap();
+        reference.prefetch = None;
+        let original: Vec<_> = reference.take(40_000).collect();
+
+        let mut decoder = Chip::open(&path).unwrap();
+        decoder.prefetch = None;
+        decoder
+            .cache
+            .lock()
+            .unwrap()
+            .extend_from_slice(&original[..4096]);
+        decoder.try_seek(Duration::from_millis(40)).unwrap();
+        assert_eq!(decoder.cached_position, Some(3528));
+        assert_eq!(
+            decoder.by_ref().take(4096).collect::<Vec<_>>(),
+            original[3528..3528 + 4096]
+        );
+        assert_eq!(decoder.cached_position, None);
+        decoder.try_seek(Duration::from_millis(100)).unwrap();
+        assert_eq!(decoder.cached_position, None);
         assert_eq!(
             decoder.take(4096).collect::<Vec<_>>(),
             original[8820..8820 + 4096]
